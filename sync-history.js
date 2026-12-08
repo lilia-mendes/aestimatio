@@ -1,139 +1,68 @@
 'use strict';
-/* Atlas technical history is archived outside the active spreadsheet:
-   Google Drive /aestimatio/history, separate JSON audit batches per device.
-   No assessment or student payloads are included in this technical log. */
+/* Bounded local technical state. No independent history publication. */
 (function(){
-  const S=AESTSYNC;
-  const QUEUE='atlas_history_queue_v1';
-  const HISTORY_FOLDER='atlas_history_folder_id_v1';
-  const LAST_ERROR='atlas_history_last_error_v1';
-  const baseURL='https://www.googleapis.com/drive/v3/files';
-  let uploading=false;
-  let queuedRetry=false;
-  function readQueue(){
-    try{const rows=JSON.parse(localStorage.getItem(QUEUE)||'[]');return Array.isArray(rows)?rows:[]}
-    catch(e){return []}
+  const S=AESTSYNC, KEY='atlas_sync_errors_v2', LIMIT=20;
+  const labels={storage:'Armazenamento local',network:'Ligação ou API Google',validation:'Validação de dados',concurrent:'Alteração concorrente',generic:'Falha de sincronização'};
+  AtlasSyncStorage.discardObsoleteHistory(localStorage);
+  function readErrors(){
+    try{const rows=JSON.parse(localStorage.getItem(KEY)||'[]');return Array.isArray(rows)?rows:[]}catch(e){return []}
   }
-  function writeQueue(rows){localStorage.setItem(QUEUE,JSON.stringify(rows))}
-  function cleanMessage(value){
-    // Restrict remote audit content to a finite set of technical events.
-    const s=String(value||'');
-    if(/^Conflito:/i.test(s))return 'Conflitos detetados';
-    if(/^Sincronizado/i.test(s))return 'Sincronização confirmada';
-    if(/^Por sincronizar/i.test(s))return 'Falha de sincronização';
-    if(/^A sincronizar/i.test(s))return 'Sincronização iniciada';
-    if(/^Alterações locais:/i.test(s))return 'Alterações locais guardadas';
-    if(/^Conflito resolvido:/i.test(s))return 'Conflito resolvido';
-    if(/^Resolução individual/i.test(s))return 'Conflitos individuais resolvidos';
-    if(/^Sincronização concluída/i.test(s))return 'Sincronização concluída';
-    if(/^Cópia de recuperação/i.test(s))return 'Cópia de recuperação descarregada';
-    if(/^Aplicação iniciada/i.test(s))return 'Aplicação iniciada';
-    return 'Evento técnico';
+  function clean(row){
+    if(!row||!Object.hasOwn(labels,row.code)||typeof row.at!=='string'||!Number.isFinite(Date.parse(row.at))||
+      typeof row.device!=='string'||!/^ATL-[A-Z0-9]{1,20}$/.test(row.device))return null;
+    return {at:row.at,device:row.device,code:row.code};
   }
-  /* Import the pre-existing local audit log only once, without duplicating future events. */
-  try{
-    const migrationFlag='atlas_history_local_audit_migrated_v1';
-    if(!localStorage.getItem(migrationFlag)){
-      const old=JSON.parse(localStorage.getItem('atlas_sync_audit')||'[]');
-      const pending=readQueue();
-      const archive=old.filter(x=>x&&x.at&&x.action).map(x=>({
-        id:uid(),at:x.at,device:x.device||S.deviceId(),type:cleanMessage(x.action)
-      }));
-      writeQueue([...archive.reverse(),...pending]);
-      localStorage.setItem(migrationFlag,'1');
-    }
-  }catch(e){
-    try{localStorage.setItem(LAST_ERROR,'Falha na migração do histórico técnico anterior')}catch(_){}
+  function errorCode(status){
+    if(/armazenamento|quota|guardar.*local/i.test(status))return 'storage';
+    if(/valid|refer.ncia/i.test(status))return 'validation';
+    if(/mudou|alterad|concorr/i.test(status))return 'concurrent';
+    if(/api|rede|network|liga|google|drive/i.test(status))return 'network';
+    return 'generic';
   }
-  const originalTrack=S.track.bind(S);
+  function latest(rows){
+    const unique=new Map();
+    for(const raw of rows){const row=clean(raw);if(row)unique.set(JSON.stringify(row),row)}
+    return [...unique.values()].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).slice(0,LIMIT);
+  }
+  S.remoteTechnicalErrors=function(){
+    const id=db.settings.spreadsheetId||'';
+    const remote=Array.isArray(S.lastRemoteErrors)?S.lastRemoteErrors:[];
+    return latest([...remote,...readErrors().filter(x=>x?.sheetId===id)]);
+  };
+  const oldTrack=S.track.bind(S);
   S.track=function(action){
-    originalTrack(action); // keep local audit for offline use
-    try{
-      const rows=readQueue(),when=new Date().toISOString();
-      rows.push({id:uid(),at:when,device:S.deviceId(),type:cleanMessage(action)});
-      writeQueue(rows);
-    }catch(e){
-      try{localStorage.setItem(LAST_ERROR,'Histórico local sem espaço para arquivo')}catch(_){}
+    if(/^(Sincronização confirmada|Aplicação iniciada)$/.test(action))return;
+    if(/^Alterações locais:/.test(action)){
+      try{const log=JSON.parse(localStorage.getItem('atlas_sync_audit')||'[]');if(log[0]?.action===action)return}catch(e){}
     }
+    oldTrack(action);
   };
   const oldStatus=S.setStatus.bind(S);
-  let previousStatus='';
+  let lastProblem='';
   S.setStatus=function(status){
     oldStatus(status);
-    const category=/^Conflito:/i.test(status)?'Conflitos detetados':/^Sincronizado/i.test(status)?'Sincronização confirmada':'';
-    if(category&&category!==previousStatus){
-      previousStatus=category;
-      S.track(category);
-      S.flushHistory().catch(()=>{});
-    }else if(!category)previousStatus='';
-  };
-  async function ensureHistoryFolder(){
-    const parent=await ensureDriveFolder();
-    const stored=localStorage.getItem(HISTORY_FOLDER);
-    if(stored){
-      try{
-        const info=await apiGoogle(baseURL+'/'+encodeURIComponent(stored)+'?fields=id,name,mimeType,parents,trashed');
-        if(!info.trashed&&info.name==='history'&&info.mimeType==='application/vnd.google-apps.folder'&&(info.parents||[]).includes(parent))return info.id;
-      }catch(e){ /* stale folder id: search again */ }
-    }
-    const q="'"+parent.replace(/'/g,"\\'")+"' in parents and name = 'history' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
-    const query=new URLSearchParams({q,fields:'nextPageToken,files(id,name,parents)',pageSize:'100'});
-    const found=await apiGoogle(baseURL+'?'+query);
-    const folder=found.files?.[0]||await apiGoogle(baseURL+'?fields=id,name,parents',{method:'POST',body:JSON.stringify({name:'history',mimeType:'application/vnd.google-apps.folder',parents:[parent]})});
-    localStorage.setItem(HISTORY_FOLDER,folder.id);
-    return folder.id;
-  }
-  function sanitizeForArchive(rows){
-    return rows.map(x=>({id:x.id,at:x.at,device:x.device,type:x.type}));
-  }
-  async function uploadAudit(folder,rows){
-    const filename='sync_'+new Date().toISOString().replace(/[:.]/g,'-')+'_'+S.deviceId()+'.json';
-    const boundary='atlas_'+uid().replace(/-/g,'');
-    const meta={name:filename,mimeType:'application/json',parents:[folder],
-      description:'Aestimatio: histórico técnico de sincronização sem dados de avaliações'};
-    const payload={schema:1,createdAt:new Date().toISOString(),device:S.deviceId(),
-      spreadsheetId:db.settings.spreadsheetId||null,events:sanitizeForArchive(rows)};
-    const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(meta)+
-      '\r\n--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(payload)+
-      '\r\n--'+boundary+'--';
-    const res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents',{
-      method:'POST',headers:{Authorization:'Bearer '+googleToken,
-        'Content-Type':'multipart/related; boundary='+boundary},body});
-    const result=await res.json().catch(()=>({}));
-    if(!res.ok||!result.id)throw Error(result.error?.message||'Não foi possível guardar o histórico técnico no Drive');
-    return result;
-  }
-  S.flushHistory=async function(){
-    if(uploading||!googleToken||!db.settings.spreadsheetId)return false;
-    const pending=readQueue();
-    if(!pending.length)return true;
-    uploading=true;
+    if(/^Sincronizado/i.test(status)){lastProblem='';return}
+    const conflict=/^Conflito:/i.test(status);
+    const failed=/^Por sincronizar/i.test(status);
+    if(!conflict&&!failed)return;
+    const code=failed?errorCode(status):'conflict';
+    const signature=(db.settings.spreadsheetId||'')+'|'+code+'|'+status;
+    if(signature===lastProblem)return;
+    lastProblem=signature;
+    if(conflict){S.track('Conflitos detetados');return}
+    S.track('Erro de sincronização: '+labels[code]);
     try{
-      const folder=await ensureHistoryFolder();
-      await uploadAudit(folder,pending);
-      const done=new Set(pending.map(x=>x.id));
-      writeQueue(readQueue().filter(x=>!done.has(x.id)));
-      localStorage.removeItem(LAST_ERROR);
-      return true;
-    }catch(e){
-      try{localStorage.setItem(LAST_ERROR,e.message||'Falha ao arquivar')}catch(_){}
-      return false; // Never remove unarchived records
-    }finally{uploading=false}
-  };
-  S.historyStorageStatus=function(){
-    const pending=readQueue().length;
-    const err=localStorage.getItem(LAST_ERROR);
-    return 'Destino: Google Drive /aestimatio/history · '+pending+' evento(s) à espera de arquivo.'+
-      (err?' Último erro: '+err:'');
+      const row={at:new Date().toISOString(),device:S.deviceId(),code,sheetId:db.settings.spreadsheetId||''};
+      const previous=readErrors().filter(x=>clean(x)&&typeof x.sheetId==='string');
+      localStorage.setItem(KEY,JSON.stringify([row,...previous].slice(0,LIMIT)));
+    }catch(e){}
   };
   const priorSettings=settingsPage;
   settingsPage=function(){
-    const content=priorSettings();
-    return content+'<section class="panel"><h2>Arquivo do histórico técnico</h2>'+
-      '<p class="hint">Os eventos técnicos são arquivados na pasta <strong>/aestimatio/history</strong> do Google Drive, fora da folha principal de avaliações. O arquivo técnico não contém cópias integrais da base de dados.</p>'+
-      '<div class="note">'+esc(S.historyStorageStatus())+'</div>'+
-      '<button class="btn" onclick="AESTSYNC.flushHistory().then(ok=>{toast(ok?\'Histórico arquivado no Drive.\':\'Histórico pendente: verifica a ligação Google.\',!ok);render()})">Arquivar eventos pendentes</button></section>';
+    const rows=readErrors().map(clean).filter(Boolean).slice(0,LIMIT);
+    return priorSettings()+'<section class="panel"><h2>Últimos erros técnicos ('+rows.length+'/'+LIMIT+')</h2>'+
+      '<p class="hint">Apenas erros recentes neste navegador. O estado técnico é refletido na folha Atlas_Estado quando há uma publicação efetiva dos dados. Não são enviados ficheiros de histórico.</p>'+
+      (rows.length?'<table><thead><tr><th>Data</th><th>Erro</th><th>Dispositivo</th></tr></thead><tbody>'+
+        rows.map(x=>'<tr><td>'+esc(new Date(x.at).toLocaleString('pt-PT'))+'</td><td>'+esc(labels[x.code])+'</td><td>'+esc(x.device)+'</td></tr>').join('')+'</tbody></table>':'<p class="hint">Sem erros registados.</p>')+'</section>';
   };
-  window.addEventListener('online',()=>{S.flushHistory().catch(()=>{})});
-  window.addEventListener('focus',()=>{if(googleToken)S.flushHistory().catch(()=>{})});
 })();

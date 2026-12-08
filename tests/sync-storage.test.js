@@ -10,7 +10,7 @@ const root=path.join(__dirname,'..');
 const source=name=>fs.readFileSync(path.join(root,name),'utf8');
 const clone=x=>JSON.parse(JSON.stringify(x));
 class MemoryStorage{
-  constructor(limit=Infinity){this.map=new Map();this.limit=limit}
+  constructor(limit=Infinity){this.map=new Map();this.limit=limit;this.writes=0}
   get length(){return this.map.size}
   key(i){return [...this.map.keys()][i]??null}
   getItem(k){return this.map.has(k)?this.map.get(k):null}
@@ -18,7 +18,7 @@ class MemoryStorage{
     k=String(k);v=String(v);
     const next=new Map(this.map);next.set(k,v);
     if([...next].reduce((n,[a,b])=>n+2*(a.length+b.length),0)>this.limit)throw Error('QuotaExceededError');
-    this.map=next;
+    this.map=next;this.writes++;
   }
   removeItem(k){this.map.delete(k)}
 }
@@ -54,10 +54,12 @@ function runtime(data=snapshot(),storage=new MemoryStorage()){
   for(const name of ['sync-storage.js','cloudsync.js','sync-resolver.js','sync-phase2.js'])
     vm.runInContext(source(name),ctx,{filename:name});
   const S=vm.runInContext('AESTSYNC',ctx);
+  const realFetch=S.fetchCloud.bind(S),realUpload=S.upload.bind(S);
   let remote=clone(data),uploads=0;
-  S.fetchCloud=async()=>clone(remote);
+  // Match the production fetchCloud contract: return the normalized operational snapshot.
+  S.fetchCloud=async()=>S.snapshot(remote);
   S.upload=async x=>{uploads++;remote=clone(x)};
-  return {ctx,S,storage,setRemote:x=>{remote=clone(x)},getRemote:()=>clone(remote),
+  return {ctx,S,storage,realFetch,realUpload,setRemote:x=>{remote=clone(x)},getRemote:()=>clone(remote),
     uploads:()=>uploads,setChoice:x=>{choice=x},
     setLocal:x=>{ctx.db=dbOf(x);assert.equal(ctx.persistLocal(ctx.db),true)}};
 }
@@ -258,13 +260,95 @@ test('individual conflict resolution writes and verifies the selected record',as
   assert.equal(r.getRemote().grades[0].score,11);
   assert.equal(r.ctx.db.grades[0].score,11);
 });
-test('technical history archive failure is independent of database sync',async()=>{
-  const r=runtime(),{S,ctx}=r;S.setBase(S.snapshot());
+test('idle sync does not write or generate history; effective sync logs once',async()=>{
+  const r=runtime(),{S,ctx,storage}=r;S.setBase(S.snapshot());
   vm.runInContext(source('sync-history.js'),ctx,{filename:'sync-history.js'});
+  const before=JSON.stringify([...storage.map]),writes=storage.writes;
+  for(let i=0;i<100;i++)await S.sync();
+  assert.equal(storage.writes,writes,'idle checks must not perform any storage writes');
+  assert.equal(JSON.stringify([...storage.map]),before);
+  assert.equal(r.uploads(),0);
   r.setLocal(snapshot([row('a',11,'l1','r1'),row('b',20)]));
   await S.sync();assert.match(S.state,/^Sincronizado/);
   assert.equal(r.getRemote().grades[0].score,11);
-  assert.equal(await S.flushHistory(),false);
+  const events=JSON.parse(storage.getItem('atlas_sync_audit'));
+  assert.equal(events.filter(x=>x.action==='Sincronização concluída').length,1);
+  assert.equal(events.some(x=>x.action==='Sincronização confirmada'),false);
+  assert.equal(typeof S.flushHistory,'undefined');
+  assert.equal(storage.getItem('atlas_history_queue_v1'),null);
+});
+test('obsolete history migration is idempotent and preserves operational data',()=>{
+  const st=new MemoryStorage();st.setItem(STORE,'main');st.setItem(BASE,'reference');
+  st.setItem('atlas_sync_audit','audit');st.setItem('atlas_recovery_keep','legacy');
+  for(const key of ['atlas_history_queue_v1','atlas_history_folder_id_v1','atlas_history_last_error_v1','atlas_history_local_audit_migrated_v1','atlas_sync_edit_snapshot'])st.setItem(key,'old');
+  assert.equal(storageApi.discardObsoleteHistory(st).length,5);
+  assert.deepEqual(storageApi.discardObsoleteHistory(st),[]);
+  assert.equal(st.getItem(STORE),'main');assert.equal(st.getItem(BASE),'reference');
+  assert.equal(st.getItem('atlas_sync_audit'),'audit');assert.equal(st.getItem('atlas_recovery_keep'),'legacy');
+});
+test('technical errors are bounded and repeated status does not duplicate them',()=>{
+  const {S,ctx,storage}=runtime();
+  vm.runInContext(source('sync-history.js'),ctx,{filename:'sync-history.js'});
+  for(let i=0;i<100;i++){S.setStatus('A sincronizar');S.setStatus('Por sincronizar: falha de rede')}
+  assert.equal(JSON.parse(storage.getItem('atlas_sync_errors_v2')).length,1);
+  for(let i=0;i<30;i++){S.setStatus('Sincronizado');S.setStatus('Por sincronizar: erro '+i)}
+  assert.equal(JSON.parse(storage.getItem('atlas_sync_errors_v2')).length,20);
+  assert.ok(JSON.parse(storage.getItem('atlas_sync_audit')).length<=60);
+  S.lastRemoteErrors=[{at:'2025-01-01T00:00:00Z',device:'ATL-ABC',code:'storage'},{at:'invalid',device:'ATL-ABC',code:'storage',student:'private'}];
+  const errors=S.remoteTechnicalErrors();
+  assert.ok(errors.length<=20);
+  assert.ok(errors.every(x=>Object.keys(x).sort().join(',')==='at,code,device'));
+  assert.equal(storage.getItem('atlas_history_queue_v1'),null);
+});
+test('local edits do not create a second persistent comparison snapshot',()=>{
+  const {S,ctx,storage}=runtime();
+  ctx.googleToken='';ctx.db.grades[0].score=123;assert.equal(ctx.save(),true);
+  assert.equal(storage.getItem('atlas_sync_edit_snapshot'),null);
+  assert.ok(JSON.parse(storage.getItem('atlas_sync_audit')).some(x=>x.action.includes('Classificações')));
+});
+test('technical tab is optional on read and excluded from operational data',async()=>{
+  const {ctx,S,realFetch}=runtime();
+  const data=S.snapshot(),cfg=[['key','json'],['settings',JSON.stringify(data.settings)],['_metadata',JSON.stringify({revision:'r1'})]];
+  let withState=false,urls=[];
+  ctx.apiGoogle=async url=>{
+    urls.push(url);
+    if(url.includes('fields=sheets.properties'))return {sheets:['Atlas_Config',...(withState?['Atlas_Estado']:[])].map(title=>({properties:{title}}))};
+    return {valueRanges:[{values:cfg},...(withState?[{values:[['Última atualização (UTC)','2026-12-08T10:00:00Z'],['Data UTC','Dispositivo','Categoria (código)'],['2026-12-08T09:00:00Z','ATL-ABC','storage']]}]:[])]};
+  };
+  const old=await realFetch();
+  assert.equal(S.lastRemoteErrors.length,0);
+  assert.ok(!decodeURIComponent(urls.at(-1)).includes('Atlas_Estado'));
+  withState=true;
+  const next=await realFetch();
+  assert.ok(decodeURIComponent(urls.at(-1)).includes("'Atlas_Estado'!A1:C22"));
+  assert.equal(S.lastRemoteErrors[0].code,'storage');
+  assert.equal(JSON.stringify(old),JSON.stringify(next));
+  assert.equal(S.keys().includes('Atlas_Estado'),false);
+});
+test('effective publication replaces a bounded dedicated technical tab in the same batch',async()=>{
+  const {ctx,S,realUpload}=runtime();
+  const titles=['Atlas_Config','Atlas_Estado',...Object.values(ctx.TABNAMES)];
+  let ensured,batch,networkCalls=0;
+  ctx.ensureTabs=async (id,extra)=>{ensured=[id,Array.from(extra)]};
+  ctx.apiGoogle=async (url,options)=>{
+    networkCalls++;
+    if(url.includes('fields=sheets.properties'))return {sheets:titles.map((title,sheetId)=>({properties:{title,sheetId,gridProperties:{rowCount:1000}}}))};
+    if(url.endsWith(':batchUpdate')){batch=JSON.parse(options.body);return {}}
+    throw Error('unexpected network');
+  };
+  S.remoteTechnicalErrors=()=>Array.from({length:25},(_,i)=>({at:'2026-12-08T09:00:00Z',device:'ATL-ABC',code:'storage'}));
+  await realUpload(S.snapshot());
+  assert.deepEqual(ensured,['test-sheet',['Atlas_Estado']]);
+  assert.equal(networkCalls,2);
+  const state=batch.requests.find(x=>x.updateCells?.range.sheetId===1).updateCells;
+  const cfg=batch.requests.find(x=>x.updateCells?.range.sheetId===0).updateCells;
+  assert.equal(state.rows.length,22);
+  assert.equal(state.range.endColumnIndex,3);
+  assert.equal(state.range.endRowIndex,1000);
+  assert.equal(state.rows[0].values[0].userEnteredValue.stringValue,'Última atualização (UTC)');
+  assert.equal(cfg.rows.length,3);
+  assert.equal(cfg.range.endColumnIndex,2);
+  assert.equal(S.keys().includes('Atlas_Estado'),false);
 });
 test('application sources do not contain automatic recovery writes',()=>{
   for(const name of ['index.html','enhancements.js','cloudsync.js','sync-resolver.js','sync-phase2.js']){

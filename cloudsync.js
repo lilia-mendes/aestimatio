@@ -33,10 +33,14 @@ const AESTSYNC={
     const info=await apiGoogle(base+'?fields=sheets.properties');
     const present=new Set((info.sheets||[]).map(s=>s.properties.title));
     const names=['Atlas_Config',...Object.values(TABNAMES).filter(t=>present.has(t))];
-    const url=base+'/values:batchGet?'+names.map(n=>'ranges='+encodeURIComponent("'"+n+"'!A1:B10000")).join('&');
+    if(present.has('Atlas_Estado'))names.push('Atlas_Estado');
+    const url=base+'/values:batchGet?'+names.map(n=>'ranges='+encodeURIComponent("'"+n+"'!"+(n==='Atlas_Estado'?'A1:C22':'A1:B10000'))).join('&');
     const out=await apiGoogle(url);
     const data={settings:{}};for(const k of this.keys())data[k]=[];
-    try{this.lastRemoteMeta=JSON.parse((out.valueRanges||[])[0]?.values?.[2]?.[1]||'null')}catch(e){this.lastRemoteMeta=null}
+    const cfg=(out.valueRanges||[])[0]?.values||[];
+    try{this.lastRemoteMeta=JSON.parse(cfg[2]?.[1]||'null')}catch(e){this.lastRemoteMeta=null}
+    const statusRows=(out.valueRanges||[])[names.indexOf('Atlas_Estado')]?.values||[];
+    this.lastRemoteErrors=statusRows.slice(2,22).map(row=>({at:row[0],device:row[1],code:row[2]}));
     (out.valueRanges||[]).forEach((r,i)=>{
       const key=names[i]==='Atlas_Config'?'settings':this.keys().find(k=>TABNAMES[k]===names[i]);
       if(key==='settings'){
@@ -89,12 +93,15 @@ const AESTSYNC={
   },
   async upload(data){
     const id=db.settings.spreadsheetId;
-    await ensureTabs(id);
+    await ensureTabs(id,['Atlas_Estado']);
     const base='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(id);
     const info=await apiGoogle(base+'?fields=sheets.properties');
     const specs=[];
-    const cfgRows=[['key','json'],['settings',JSON.stringify(data.settings)],['_metadata',JSON.stringify({schema:1,revision:uid(),parentRevision:this.lastRemoteMeta?.revision||null,publishedAt:new Date().toISOString(),publisher:this.deviceId?this.deviceId():'legacy',operationId:uid()})]];
+    const publishedAt=new Date().toISOString();
+    const cfgRows=[['key','json'],['settings',JSON.stringify(data.settings)],['_metadata',JSON.stringify({schema:1,revision:uid(),parentRevision:this.lastRemoteMeta?.revision||null,publishedAt,publisher:this.deviceId?this.deviceId():'legacy',operationId:uid()})]];
     specs.push({name:'Atlas_Config',values:cfgRows});
+    const errors=(this.remoteTechnicalErrors?.()||[]).slice(0,20);
+    specs.push({name:'Atlas_Estado',columns:3,values:[['Última atualização (UTC)',publishedAt,''],['Data UTC','Dispositivo','Categoria (código)'],...errors.map(x=>[x.at,x.device,x.code])]});
     for(const k of this.keys()){
       specs.push({name:TABNAMES[k],values:[['id','json'],...(data[k]||[]).map(item=>[item.id,JSON.stringify(item)])]});
     }
@@ -104,7 +111,7 @@ const AESTSYNC={
       if(!props)throw Error('Folha em falta: '+spec.name);
       let count=props.gridProperties.rowCount||1000;
       if(count<spec.values.length){count=spec.values.length+50;requests.push({updateSheetProperties:{properties:{sheetId:props.sheetId,gridProperties:{rowCount:count}},fields:'gridProperties.rowCount'}})}
-      requests.push({updateCells:{range:{sheetId:props.sheetId,startRowIndex:0,endRowIndex:count,startColumnIndex:0,endColumnIndex:2},rows:spec.values.map(row=>({values:row.map(val=>({userEnteredValue:{stringValue:String(val??'')}}))})),fields:'userEnteredValue'}});
+      requests.push({updateCells:{range:{sheetId:props.sheetId,startRowIndex:0,endRowIndex:count,startColumnIndex:0,endColumnIndex:spec.columns||2},rows:spec.values.map(row=>({values:row.map(val=>({userEnteredValue:{stringValue:String(val??'')}}))})),fields:'userEnteredValue'}});
     }
     await apiGoogle(base+':batchUpdate',{method:'POST',body:JSON.stringify({requests})});
   },

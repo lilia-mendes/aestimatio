@@ -156,7 +156,14 @@
     }
     return removed;
   }
-  const api={fingerprint,equal,isCompact,compactBaseline,comparisonBase,matches,readBaseline,
+  function discardObsoleteHistory(storage){
+    const removed=[];
+    for(const key of ['atlas_history_queue_v1','atlas_history_folder_id_v1','atlas_history_last_error_v1','atlas_history_local_audit_migrated_v1','atlas_sync_edit_snapshot']){
+      try{if(storage.getItem(key)!==null){storage.removeItem(key);removed.push(key)}}catch(e){}
+    }
+    return removed;
+  }
+  const api={fingerprint,equal,isCompact,compactBaseline,comparisonBase,matches,readBaseline,discardObsoleteHistory,
     migrateBaselines,legacyKeys,captureLegacy,cleanupToken,removeLegacy};
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.AtlasSyncStorage=api;
