@@ -8,9 +8,10 @@
       raw.minimumVersion>raw.version||!['recommended','mandatory'].includes(raw.mode))return null;
     return {version:raw.version,minimumVersion:raw.mode==='mandatory'?raw.version:raw.minimumVersion,mode:raw.mode};
   }
-  function createPolicy(current){
+  const SNOOZE_MS=60*60*1000;
+  function createPolicy(current,{now=Date.now}={}){
     if(!validVersion(current))throw Error('Invalid installed release');
-    let latest=current,minimum=current,dismissed=0;
+    let latest=current,minimum=current,dismissed=0,dismissedUntil=0;
     return {
       accept(raw){
         const m=parseManifest(raw);
@@ -19,8 +20,8 @@
         return true;
       },
       state(){return {current,latest,mandatory:current<minimum,available:latest>current,
-        visible:latest>current&&(current<minimum||dismissed!==latest)}},
-      dismiss(){if(current<minimum)return false;dismissed=latest;return true}
+        visible:latest>current&&(current<minimum||dismissed!==latest||now()>=dismissedUntil)}},
+      dismiss(){if(current<minimum||latest<=current)return false;dismissed=latest;dismissedUntil=now()+SNOOZE_MS;return true}
     };
   }
   function createMonitor({policy,request,onChange=()=>{}}){
@@ -65,7 +66,7 @@
   lock.style.cssText='width:min(460px,calc(100vw - 32px));padding:24px;border:1px solid #9aacc8;border-radius:14px;color:#1b2941';
   lock.setAttribute('aria-labelledby','appVersionLockTitle');
   lock.innerHTML='<h2 id="appVersionLockTitle">Atualização obrigatória</h2><p id="appVersionLockInfo"></p><p id="appVersionLockError" role="status"></p><div class="flex"><button type="button" class="btn primary" data-update>Guardar e atualizar</button><button type="button" class="btn" data-export>Exportar JSON</button></div>';
-  panel.innerHTML='<strong id="appVersionBannerTitle"></strong><p id="appVersionBannerInfo"></p><p id="appVersionBannerError"></p><div class="flex"><button type="button" class="btn primary" data-update>Atualizar agora</button><button type="button" class="btn" data-later>Mais tarde</button><button type="button" class="btn" data-export>Exportar JSON</button></div>';
+  panel.innerHTML='<strong id="appVersionBannerTitle"></strong><p id="appVersionBannerInfo"></p><p id="appVersionBannerError"></p><div class="flex"><button type="button" class="btn primary" data-update>Atualizar agora</button><button type="button" class="btn" data-later>Mais tarde (1 hora)</button><button type="button" class="btn" data-export>Exportar JSON</button></div>';
   document.body.append(panel,lock);
   lock.addEventListener('cancel',e=>e.preventDefault());
   function settingsDraft(){
@@ -162,7 +163,8 @@
   window.addEventListener('beforeunload',event=>{
     if(!reloading&&(!saved()||editing()||busy())){event.preventDefault();event.returnValue=''}
   });
-  const check=()=>{if(!document.hidden)monitor.check()};
+  // Re-evaluate the known release locally even if the manifest request fails.
+  const check=()=>{if(!document.hidden){reconcile();monitor.check()}};
   window.addEventListener('focus',check);
   document.addEventListener('visibilitychange',check);
   document.addEventListener('focusout',()=>{if(policy.state().mandatory)setTimeout(reconcile,0)});

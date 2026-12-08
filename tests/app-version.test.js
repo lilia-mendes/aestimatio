@@ -14,14 +14,35 @@ test('deployed manifest agrees with the installed HTML release',()=>{
   assert.equal(Number(html.match(/id="sidebarAppVersion"[^>]*>Versão (\d+)<\/div>/)[1]),raw.version);
   assert.match(html,/<script src="app-version\.js\?v=\d+"><\/script>/);
 });
-test('recommended release can be dismissed until a newer release',()=>{
-  const p=createPolicy(1);
+test('recommended release reappears after 60 minutes and can be postponed again',()=>{
+  let t=1000;
+  const p=createPolicy(1,{now:()=>t});
   assert.equal(p.accept(manifest(1)),true);
   assert.equal(p.state().available,false);
+  assert.equal(p.dismiss(),false);
   p.accept(manifest(2));assert.equal(p.state().visible,true);
   assert.equal(p.state().mandatory,false);assert.equal(p.dismiss(),true);
+  t+=60*60*1000-1;
   p.accept(manifest(2));assert.equal(p.state().visible,false);
+  t++;assert.equal(p.state().visible,true);
+  assert.equal(p.dismiss(),true);assert.equal(p.state().visible,false);
+  t+=60*60*1000;assert.equal(p.state().visible,true);
+});
+test('a different release immediately supersedes an active postponement',()=>{
+  const p=createPolicy(1,{now:()=>1000});
+  p.accept(manifest(2));p.dismiss();
+  assert.equal(p.state().visible,false);
   p.accept(manifest(3));assert.equal(p.state().visible,true);
+  p.dismiss();p.accept(manifest(3,'mandatory'));
+  assert.equal(p.state().visible,true);assert.equal(p.dismiss(),false);
+});
+test('known recommendation becomes visible again even when manifest fetch fails',async()=>{
+  let t=1000;
+  const p=createPolicy(1,{now:()=>t});p.accept(manifest(2));p.dismiss();
+  const monitor=createMonitor({policy:p,request:()=>Promise.reject(Error('offline'))});
+  t+=60*60*1000;
+  assert.equal(await monitor.check(),false);
+  assert.equal(p.state().visible,true);
 });
 test('mandatory release cannot be dismissed or downgraded by stale responses',()=>{
   const p=createPolicy(1);p.accept(manifest(2));p.dismiss();
