@@ -10,7 +10,7 @@ const root=path.join(__dirname,'..');
 const source=name=>fs.readFileSync(path.join(root,name),'utf8');
 const clone=x=>JSON.parse(JSON.stringify(x));
 class MemoryStorage{
-  constructor(limit=Infinity){this.map=new Map();this.limit=limit}
+  constructor(limit=Infinity){this.map=new Map();this.limit=limit;this.writes=0}
   get length(){return this.map.size}
   key(i){return [...this.map.keys()][i]??null}
   getItem(k){return this.map.has(k)?this.map.get(k):null}
@@ -18,7 +18,7 @@ class MemoryStorage{
     k=String(k);v=String(v);
     const next=new Map(this.map);next.set(k,v);
     if([...next].reduce((n,[a,b])=>n+2*(a.length+b.length),0)>this.limit)throw Error('QuotaExceededError');
-    this.map=next;
+    this.map=next;this.writes++;
   }
   removeItem(k){this.map.delete(k)}
 }
@@ -56,7 +56,8 @@ function runtime(data=snapshot(),storage=new MemoryStorage()){
   const S=vm.runInContext('AESTSYNC',ctx);
   const realFetch=S.fetchCloud.bind(S),realUpload=S.upload.bind(S);
   let remote=clone(data),uploads=0;
-  S.fetchCloud=async()=>clone(remote);
+  // Match the production fetchCloud contract: return the normalized operational snapshot.
+  S.fetchCloud=async()=>S.snapshot(remote);
   S.upload=async x=>{uploads++;remote=clone(x)};
   return {ctx,S,storage,realFetch,realUpload,setRemote:x=>{remote=clone(x)},getRemote:()=>clone(remote),
     uploads:()=>uploads,setChoice:x=>{choice=x},
@@ -262,8 +263,9 @@ test('individual conflict resolution writes and verifies the selected record',as
 test('idle sync does not write or generate history; effective sync logs once',async()=>{
   const r=runtime(),{S,ctx,storage}=r;S.setBase(S.snapshot());
   vm.runInContext(source('sync-history.js'),ctx,{filename:'sync-history.js'});
-  const before=JSON.stringify([...storage.map]);
+  const before=JSON.stringify([...storage.map]),writes=storage.writes;
   for(let i=0;i<100;i++)await S.sync();
+  assert.equal(storage.writes,writes,'idle checks must not perform any storage writes');
   assert.equal(JSON.stringify([...storage.map]),before);
   assert.equal(r.uploads(),0);
   r.setLocal(snapshot([row('a',11,'l1','r1'),row('b',20)]));
