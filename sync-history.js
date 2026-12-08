@@ -61,7 +61,7 @@
   settingsPage=function(){
     const rows=readErrors().map(clean).filter(Boolean).slice(0,LIMIT);
     return priorSettings()+'<section class="panel"><h2>Últimos erros técnicos ('+rows.length+'/'+LIMIT+')</h2>'+
-      '<p class="hint">Apenas erros recentes neste navegador. O estado técnico é refletido na folha Atlas_Config quando há uma publicação efetiva dos dados. Não são enviados ficheiros de histórico.</p>'+
+      '<p class="hint">Apenas erros recentes neste navegador. O estado técnico é refletido na folha Atlas_Estado quando há uma publicação efetiva dos dados. Não são enviados ficheiros de histórico.</p>'+
       (rows.length?'<table><thead><tr><th>Data</th><th>Erro</th><th>Dispositivo</th></tr></thead><tbody>'+
         rows.map(x=>'<tr><td>'+esc(new Date(x.at).toLocaleString('pt-PT'))+'</td><td>'+esc(labels[x.code])+'</td><td>'+esc(x.device)+'</td></tr>').join('')+'</tbody></table>':'<p class="hint">Sem erros registados.</p>')+'</section>';
   };

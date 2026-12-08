@@ -203,7 +203,7 @@ Em **Definições**, o histórico técnico apresenta operações recentes por in
 
 O histórico técnico permanece local, limitado aos últimos 60 eventos relevantes (20 visíveis na tabela). As verificações sem alterações não geram eventos nem reescrevem a base local ou a referência quando já coincidem. Erros consecutivos iguais são deduplicados; são conservados os últimos 20 erros técnicos locais, com data, dispositivo e categoria.
 
-O tabulador existente **Atlas_Config** reflete a última publicação efetiva (`ultima_atualizacao`) e até 20 erros técnicos (`ultimos_20_erros`, combinando os erros remotos existentes e os locais da base atual). Os dados técnicos não participam na resolução de conflitos. São atualizados apenas em conjunto com uma publicação efetiva da base; não há envio independente de eventos. Todos os tabuladores operacionais são publicados no mesmo lote.
+O tabulador técnico **Atlas_Estado**, criado na primeira publicação efetiva, reflete a última publicação (data UTC na primeira linha) e até 20 erros técnicos (data UTC, dispositivo e categoria, combinando os erros remotos existentes e os locais da base atual). A tabela é substituída, nunca acrescentada; `Atlas_Config` mantém apenas as definições e os metadados de revisão. Os dados técnicos não participam na resolução de conflitos. São atualizados apenas em conjunto com uma publicação efetiva da base; não há envio independente de eventos. Todos os tabuladores operacionais são publicados no mesmo lote.
 
 A antiga fila de arquivo e a referência redundante de auditoria são removidas no arranque; os ficheiros antigos em `/aestimatio/history` não são eliminados automaticamente. Não são criados novos ficheiros de histórico nem backups automáticos.
 

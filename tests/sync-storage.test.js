@@ -54,10 +54,11 @@ function runtime(data=snapshot(),storage=new MemoryStorage()){
   for(const name of ['sync-storage.js','cloudsync.js','sync-resolver.js','sync-phase2.js'])
     vm.runInContext(source(name),ctx,{filename:name});
   const S=vm.runInContext('AESTSYNC',ctx);
+  const realFetch=S.fetchCloud.bind(S),realUpload=S.upload.bind(S);
   let remote=clone(data),uploads=0;
   S.fetchCloud=async()=>clone(remote);
   S.upload=async x=>{uploads++;remote=clone(x)};
-  return {ctx,S,storage,setRemote:x=>{remote=clone(x)},getRemote:()=>clone(remote),
+  return {ctx,S,storage,realFetch,realUpload,setRemote:x=>{remote=clone(x)},getRemote:()=>clone(remote),
     uploads:()=>uploads,setChoice:x=>{choice=x},
     setLocal:x=>{ctx.db=dbOf(x);assert.equal(ctx.persistLocal(ctx.db),true)}};
 }
@@ -302,6 +303,50 @@ test('local edits do not create a second persistent comparison snapshot',()=>{
   ctx.googleToken='';ctx.db.grades[0].score=123;assert.equal(ctx.save(),true);
   assert.equal(storage.getItem('atlas_sync_edit_snapshot'),null);
   assert.ok(JSON.parse(storage.getItem('atlas_sync_audit')).some(x=>x.action.includes('Classificações')));
+});
+test('technical tab is optional on read and excluded from operational data',async()=>{
+  const {ctx,S,realFetch}=runtime();
+  const data=S.snapshot(),cfg=[['key','json'],['settings',JSON.stringify(data.settings)],['_metadata',JSON.stringify({revision:'r1'})]];
+  let withState=false,urls=[];
+  ctx.apiGoogle=async url=>{
+    urls.push(url);
+    if(url.includes('fields=sheets.properties'))return {sheets:['Atlas_Config',...(withState?['Atlas_Estado']:[])].map(title=>({properties:{title}}))};
+    return {valueRanges:[{values:cfg},...(withState?[{values:[['Última atualização (UTC)','2026-12-08T10:00:00Z'],['Data UTC','Dispositivo','Categoria (código)'],['2026-12-08T09:00:00Z','ATL-ABC','storage']]}]:[])]};
+  };
+  const old=await realFetch();
+  assert.equal(S.lastRemoteErrors.length,0);
+  assert.ok(!decodeURIComponent(urls.at(-1)).includes('Atlas_Estado'));
+  withState=true;
+  const next=await realFetch();
+  assert.ok(decodeURIComponent(urls.at(-1)).includes("'Atlas_Estado'!A1:C22"));
+  assert.equal(S.lastRemoteErrors[0].code,'storage');
+  assert.equal(JSON.stringify(old),JSON.stringify(next));
+  assert.equal(S.keys().includes('Atlas_Estado'),false);
+});
+test('effective publication replaces a bounded dedicated technical tab in the same batch',async()=>{
+  const {ctx,S,realUpload}=runtime();
+  const titles=['Atlas_Config','Atlas_Estado',...Object.values(ctx.TABNAMES)];
+  let ensured,batch,networkCalls=0;
+  ctx.ensureTabs=async (id,extra)=>{ensured=[id,Array.from(extra)]};
+  ctx.apiGoogle=async (url,options)=>{
+    networkCalls++;
+    if(url.includes('fields=sheets.properties'))return {sheets:titles.map((title,sheetId)=>({properties:{title,sheetId,gridProperties:{rowCount:1000}}}))};
+    if(url.endsWith(':batchUpdate')){batch=JSON.parse(options.body);return {}}
+    throw Error('unexpected network');
+  };
+  S.remoteTechnicalErrors=()=>Array.from({length:25},(_,i)=>({at:'2026-12-08T09:00:00Z',device:'ATL-ABC',code:'storage'}));
+  await realUpload(S.snapshot());
+  assert.deepEqual(ensured,['test-sheet',['Atlas_Estado']]);
+  assert.equal(networkCalls,2);
+  const state=batch.requests.find(x=>x.updateCells?.range.sheetId===1).updateCells;
+  const cfg=batch.requests.find(x=>x.updateCells?.range.sheetId===0).updateCells;
+  assert.equal(state.rows.length,22);
+  assert.equal(state.range.endColumnIndex,3);
+  assert.equal(state.range.endRowIndex,1000);
+  assert.equal(state.rows[0].values[0].userEnteredValue.stringValue,'Última atualização (UTC)');
+  assert.equal(cfg.rows.length,3);
+  assert.equal(cfg.range.endColumnIndex,2);
+  assert.equal(S.keys().includes('Atlas_Estado'),false);
 });
 test('application sources do not contain automatic recovery writes',()=>{
   for(const name of ['index.html','enhancements.js','cloudsync.js','sync-resolver.js','sync-phase2.js']){
