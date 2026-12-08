@@ -11,6 +11,7 @@ test('deployed manifest agrees with the installed HTML release',()=>{
   const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
   assert.ok(parseManifest(raw));
   assert.equal(Number(html.match(/<meta name="aestimatio-version" content="(\d+)">/)[1]),raw.version);
+  assert.equal(Number(html.match(/id="sidebarAppVersion"[^>]*>Versão (\d+)<\/div>/)[1]),raw.version);
   assert.match(html,/<script src="app-version\.js\?v=\d+"><\/script>/);
 });
 test('recommended release can be dismissed until a newer release',()=>{
