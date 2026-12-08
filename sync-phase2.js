@@ -9,12 +9,12 @@
   /* Keep deletion markers on normal saves, but never mark records removed by a cloud import or adoption. */
   const earlierSave=save;
   save=function(){
+    let previous=null;
     if(!S.suspendRevision){
-      let previous={};
-      try{previous=JSON.parse(localStorage.getItem(STORE)||'{}')}catch(e){}
+      try{previous=JSON.parse(localStorage.getItem(STORE)||'null')}catch(e){}
       if(!Array.isArray(db.deletions))db.deletions=[];
       for(const collection of S.keys().filter(k=>k!=='deletions')){
-        const before=previous[collection]||[],now=new Set((db[collection]||[]).map(x=>x.id));
+        const before=previous?.[collection]||[],now=new Set((db[collection]||[]).map(x=>x.id));
         for(const item of before){
           if(now.has(item.id))continue;
           const deletionId=collection+':'+item.id;
@@ -28,14 +28,10 @@
     const ok=earlierSave();if(ok===false)return false;
     if(!S.suspendRevision){
       try{
-        const previous=JSON.parse(localStorage.getItem('atlas_sync_edit_snapshot')||'null');
-        const current={};
-        for(const k of S.keys().filter(k=>k!=='deletions'))current[k]=(db[k]||[]).map(x=>[x.id,x._revision||null]);
         if(previous){
-          const changed=Object.keys(current).filter(k=>JSON.stringify(previous[k]||[])!==JSON.stringify(current[k]||[]));
+          const changed=S.keys().filter(k=>k!=='deletions'&&!S.eq(previous[k]||[],db[k]||[]));
           if(changed.length)S.track('Alterações locais: '+changed.map(k=>labels[k]||k).join(', '));
         }
-        localStorage.setItem('atlas_sync_edit_snapshot',JSON.stringify(current));
       }catch(e){}
     }
     return ok;

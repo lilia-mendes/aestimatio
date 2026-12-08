@@ -151,7 +151,12 @@
       }
       const errors=S.validate(result.data);
       if(errors.length)throw Error('Validação de dados: '+errors.slice(0,3).join('; '));
-      if(!S.eq(remote,result.data)){
+      const publish=!S.eq(remote,result.data),adopt=!S.eq(local,result.data);
+      if(!publish&&!adopt&&AtlasSyncStorage.matches(reference,result.data)){
+        S.assertLocalUnchanged(local);S.pendingConflict=null;
+        S.setStatus('Sincronizado · '+db.settings.lastSync);return;
+      }
+      if(publish){
         const latest=await S.fetchCloud();
         if(!S.eq(latest,remote))throw Error('O Drive mudou. Nova comparação necessária.');
         S.assertLocalUnchanged(local);
@@ -161,7 +166,7 @@
       }
       S.assertLocalUnchanged(local);
       S.finish(result.data);
-      S.pendingConflict=null;S.track('Sincronização concluída');
+      S.pendingConflict=null;if(publish||adopt)S.track('Sincronização concluída');
       S.setStatus('Sincronizado · '+db.settings.lastSync);
     }catch(e){S.setStatus('Por sincronizar · '+e.message)}
     finally{S.busy=false}
@@ -180,15 +185,15 @@
   importJSON=async function(input){
     if(S.busy){toast('A sincronização está em curso.',true);return false}
     const ok=await originalImport(input);
-    if(ok){S.pendingConflict=null;S.setStatus('Dados locais importados. Necessária nova comparação com o Drive.')}
+    if(ok){S.pendingConflict=null;S.track('Importação de JSON');S.setStatus('Dados locais importados. Necessária nova comparação com o Drive.')}
     return ok;
   };
   const originalClear=clearAll;
   clearAll=function(){
     if(S.busy){toast('A sincronização está em curso.',true);return false}
     const ok=originalClear();
-    if(ok){S.pendingConflict=null;S.setStatus('Dados locais alterados. Verifica sincronização.')}
+    if(ok){S.pendingConflict=null;S.track('Eliminação explícita dos dados locais');S.setStatus('Dados locais alterados. Verifica sincronização.')}
     return ok;
   };
-  window.addEventListener('load',()=>{S.track('Aplicação iniciada');if(view==='settings')render()});
+  window.addEventListener('load',()=>{if(view==='settings')render()});
 })();

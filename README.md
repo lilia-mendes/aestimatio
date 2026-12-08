@@ -199,14 +199,13 @@ Em **Definições**, o histórico técnico apresenta operações recentes por in
 
 **Pendências:** proteção contra escritas concorrentes com serviço de coordenação ou base de dados transacional; testes reais de dois dispositivos, restauração a partir de cópias, semântica de eliminação em cascata e testes de carga. A Google Sheets API, sem coordenação adicional, não garante uma escrita condicional atómica. Não utilizar com classificações reais sem testar essas situações e manter uma exportação independente.
 
-## Arquivo técnico no Google Drive: /aestimatio/history (22/11/2026)
+## Estado técnico limitado (08/12/2026)
 
-Os **eventos técnicos de sincronização** passam a ser arquivados em ficheiros JSON dentro da pasta **`/aestimatio/history`** do Google Drive, criada automaticamente quando existe uma sessão Google válida. A folha principal do Atlas continua a conter apenas os dados operacionais e os metadados necessários à sincronização. O arquivo não contém notas nem registos completos de alunos, apenas data, identificador da instalação, tipo de evento e identificador técnico da spreadsheet. Cada remessa gera um ficheiro único, sem modificar ficheiros antigos.
+O histórico técnico permanece local, limitado aos últimos 60 eventos relevantes (20 visíveis na tabela). As verificações sem alterações não geram eventos nem reescrevem a base local ou a referência quando já coincidem. Erros consecutivos iguais são deduplicados; são conservados os últimos 20 erros técnicos locais, com data, dispositivo e categoria.
 
-Eventos ainda não enviados permanecem numa fila local no navegador; se o Google Drive falhar, a fila não é eliminada. O Atlas tenta arquivar após sincronizações e quando regressa a ligação, e disponibiliza em **Definições → Arquivo do histórico técnico** um botão para enviar eventos pendentes e consultar erros. O histórico técnico local anterior é transferido para esta fila na primeira execução da versão. A operação de sincronização de avaliações **não depende** do sucesso do arquivo; consultar o estado de arquivo separadamente. A pasta history não é pesquisada como base de dados ativa.
+O tabulador existente **Atlas_Config** reflete a última publicação efetiva (`ultima_atualizacao`) e até 20 erros técnicos (`ultimos_20_erros`, combinando os erros remotos existentes e os locais da base atual). Os dados técnicos não participam na resolução de conflitos. São atualizados apenas em conjunto com uma publicação efetiva da base; não há envio independente de eventos. Todos os tabuladores operacionais são publicados no mesmo lote.
 
-**Nota:** as exportações JSON e os dados de alunos **não** são transferidos automaticamente para a pasta history. O arquivo técnico contém apenas eventos, não uma base de dados. A criação real da pasta e o envio dependem de autorização Google, Internet e permissões sobre o Drive; verificar o indicador em Definições.
-
+A antiga fila de arquivo e a referência redundante de auditoria são removidas no arranque; os ficheiros antigos em `/aestimatio/history` não são eliminados automaticamente. Não são criados novos ficheiros de histórico nem backups automáticos.
 
 ## Critérios de correção por pergunta (novembro de 2026)
 

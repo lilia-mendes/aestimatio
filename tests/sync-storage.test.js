@@ -258,13 +258,50 @@ test('individual conflict resolution writes and verifies the selected record',as
   assert.equal(r.getRemote().grades[0].score,11);
   assert.equal(r.ctx.db.grades[0].score,11);
 });
-test('technical history archive failure is independent of database sync',async()=>{
-  const r=runtime(),{S,ctx}=r;S.setBase(S.snapshot());
+test('idle sync does not write or generate history; effective sync logs once',async()=>{
+  const r=runtime(),{S,ctx,storage}=r;S.setBase(S.snapshot());
   vm.runInContext(source('sync-history.js'),ctx,{filename:'sync-history.js'});
+  const before=JSON.stringify([...storage.map]);
+  for(let i=0;i<100;i++)await S.sync();
+  assert.equal(JSON.stringify([...storage.map]),before);
+  assert.equal(r.uploads(),0);
   r.setLocal(snapshot([row('a',11,'l1','r1'),row('b',20)]));
   await S.sync();assert.match(S.state,/^Sincronizado/);
   assert.equal(r.getRemote().grades[0].score,11);
-  assert.equal(await S.flushHistory(),false);
+  const events=JSON.parse(storage.getItem('atlas_sync_audit'));
+  assert.equal(events.filter(x=>x.action==='Sincronização concluída').length,1);
+  assert.equal(events.some(x=>x.action==='Sincronização confirmada'),false);
+  assert.equal(typeof S.flushHistory,'undefined');
+  assert.equal(storage.getItem('atlas_history_queue_v1'),null);
+});
+test('obsolete history migration is idempotent and preserves operational data',()=>{
+  const st=new MemoryStorage();st.setItem(STORE,'main');st.setItem(BASE,'reference');
+  st.setItem('atlas_sync_audit','audit');st.setItem('atlas_recovery_keep','legacy');
+  for(const key of ['atlas_history_queue_v1','atlas_history_folder_id_v1','atlas_history_last_error_v1','atlas_history_local_audit_migrated_v1','atlas_sync_edit_snapshot'])st.setItem(key,'old');
+  assert.equal(storageApi.discardObsoleteHistory(st).length,5);
+  assert.deepEqual(storageApi.discardObsoleteHistory(st),[]);
+  assert.equal(st.getItem(STORE),'main');assert.equal(st.getItem(BASE),'reference');
+  assert.equal(st.getItem('atlas_sync_audit'),'audit');assert.equal(st.getItem('atlas_recovery_keep'),'legacy');
+});
+test('technical errors are bounded and repeated status does not duplicate them',()=>{
+  const {S,ctx,storage}=runtime();
+  vm.runInContext(source('sync-history.js'),ctx,{filename:'sync-history.js'});
+  for(let i=0;i<100;i++){S.setStatus('A sincronizar');S.setStatus('Por sincronizar: falha de rede')}
+  assert.equal(JSON.parse(storage.getItem('atlas_sync_errors_v2')).length,1);
+  for(let i=0;i<30;i++){S.setStatus('Sincronizado');S.setStatus('Por sincronizar: erro '+i)}
+  assert.equal(JSON.parse(storage.getItem('atlas_sync_errors_v2')).length,20);
+  assert.ok(JSON.parse(storage.getItem('atlas_sync_audit')).length<=60);
+  S.lastRemoteErrors=[{at:'2025-01-01T00:00:00Z',device:'ATL-ABC',code:'storage'},{at:'invalid',device:'ATL-ABC',code:'storage',student:'private'}];
+  const errors=S.remoteTechnicalErrors();
+  assert.ok(errors.length<=20);
+  assert.ok(errors.every(x=>Object.keys(x).sort().join(',')==='at,code,device'));
+  assert.equal(storage.getItem('atlas_history_queue_v1'),null);
+});
+test('local edits do not create a second persistent comparison snapshot',()=>{
+  const {S,ctx,storage}=runtime();
+  ctx.googleToken='';ctx.db.grades[0].score=123;assert.equal(ctx.save(),true);
+  assert.equal(storage.getItem('atlas_sync_edit_snapshot'),null);
+  assert.ok(JSON.parse(storage.getItem('atlas_sync_audit')).some(x=>x.action.includes('Classificações')));
 });
 test('application sources do not contain automatic recovery writes',()=>{
   for(const name of ['index.html','enhancements.js','cloudsync.js','sync-resolver.js','sync-phase2.js']){
