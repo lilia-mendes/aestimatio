@@ -14,6 +14,7 @@ Aplicação web estática, em português de Portugal, para organizar a avaliaç�
 3. **Alunos:** selecionar a turma e introduzir os alunos.
 4. **Domínios:** em **Definições → Domínios de avaliação**, configurar a lista finita de domínios da turma e os seus pesos, cuja soma deve ser **100%**. Na criação das perguntas de Testes e Questões de Aula, o domínio é escolhido num **seletor**, não introduzido livremente.
 5. **Avaliações:** criar **Teste**, **Questão de Aula** ou **Trabalho**, definindo data, período, nome e peso relativo do instrumento na nota do período.
+   - **Clonar avaliação:** na linha de uma avaliação, escolhe uma ou várias turmas (incluindo a origem), o período e a data de cada cópia. São preservados o nome, tipo, peso, ligação Google Docs, perguntas, cotações e critérios de correção; avaliações, perguntas e critérios recebem novos identificadores. Não são copiadas notas, anotações ou revisões. Os pesos dos domínios pertencem à turma de destino e não são alterados; se faltarem domínios necessários, configura-os primeiro. A gravação usa a sincronização existente.
 6. **Classificar aluno:** selecionar **Turma → Período/semestre → Instrumento → Aluno**; preencher as classificações e, se necessário, as anotações de cada pergunta ou critério.
 7. **Estrelas:** registar participação/comportamento e consultar os movimentos no histórico.
 8. **Relatórios de avaliação:** abrir o submenu do menu lateral e escolher a pauta ou dashboard pretendido.
